@@ -119,9 +119,14 @@ public final class DnslogTab extends JPanel {
         test.addActionListener(e -> testConnection());
         wipe.addActionListener(e -> clearSavedConfig());
         clear.addActionListener(e -> {
+            int n = store.hits().size();
             store.clear();
             model.refresh();
-            updateStatus("已清空");
+            table.repaint();
+            if (api != null) {
+                api.logging().logToOutput("clearHits: removed=" + n + " pending=" + store.pendingSize());
+            }
+            updateStatus("已清空 " + n + " 条记录");
         });
         wipe.setToolTipText("删除本插件写进 Burp 偏好存储的全部配置（含 token/密码），恢复出厂设置");
         buttons.add(save);
@@ -215,22 +220,39 @@ public final class DnslogTab extends JPanel {
 
     // ------------------------------------------------------------- actions
 
+    /**
+     * 界面是否正在被程序回填。
+     *
+     * <p>输入框都挂了 DocumentListener → sync()。loadFields() 一个一个 setText 时，
+     * 每设一个字段就会触发一次 sync()，而那一刻其余字段还是**旧值**，
+     * 于是旧值被写回 Config，接着 loadFields 又拿这个被污染的 Config 去设下一个字段 ——
+     * 结果有些字段永远回不到默认值（表现为「清一次只清掉一部分」）。
+     * 回填期间用这个标志让 sync() 直接返回。</p>
+     */
+    private boolean loadingFields;
+
     private void loadFields() {
-        serverField.setText(cfg.serverUrl);
-        tokenField.setText(cfg.token);
-        subField.setText(cfg.subdomain);
-        userField.setText(cfg.username);
-        passField.setText(cfg.password);
-        headersField.setText(cfg.headers);
-        intervalSpinner.setValue(cfg.pollSeconds);
-        scopeBox.setSelected(cfg.scopeOnly);
-        staticBox.setSelected(cfg.skipStatic);
-        paramsBox.setSelected(cfg.injectParams);
-        rememberBox.setSelected(cfg.rememberSecrets);
-        revealBox.setSelected(false);
-        applyReveal();
-        toggleBtn.setText(cfg.enabled ? "暂停注入" : "开始注入");
-        updateStatus("就绪  v" + DnslogEverywhereExtension.VERSION);
+        boolean prev = loadingFields;
+        loadingFields = true;
+        try {
+            serverField.setText(cfg.serverUrl);
+            tokenField.setText(cfg.token);
+            subField.setText(cfg.subdomain);
+            userField.setText(cfg.username);
+            passField.setText(cfg.password);
+            headersField.setText(cfg.headers);
+            intervalSpinner.setValue(cfg.pollSeconds);
+            scopeBox.setSelected(cfg.scopeOnly);
+            staticBox.setSelected(cfg.skipStatic);
+            paramsBox.setSelected(cfg.injectParams);
+            rememberBox.setSelected(cfg.rememberSecrets);
+            revealBox.setSelected(false);
+            applyReveal();
+            toggleBtn.setText(cfg.enabled ? "暂停注入" : "开始注入");
+            updateStatus("就绪  v" + DnslogEverywhereExtension.VERSION);
+        } finally {
+            loadingFields = prev;
+        }
     }
 
     /** 切换 token/密码输入框的可见性（只影响显示，不影响存储）。 */
@@ -267,9 +289,30 @@ public final class DnslogTab extends JPanel {
                 "清除已保存配置", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
         if (answer != JOptionPane.OK_OPTION) return;
 
-        cfg.clearSaved();
+        int before = cfg.savedKeyCount();
+        List<String> leftover = cfg.clearSaved();
         loadFields();
-        updateStatus("已清除保存的配置，可从空白状态重新填写");
+
+        String detail = "clearSaved: before=" + before + " leftover=" + leftover.size()
+                + (leftover.isEmpty() ? "" : " " + leftover);
+        try {
+            api.logging().logToOutput(detail);
+        } catch (RuntimeException ignored) {
+            // 日志失败不影响清除结果
+        }
+
+        if (leftover.isEmpty()) {
+            updateStatus("已清除保存的配置（删除 " + before + " 项），可从空白状态重新填写");
+        } else {
+            updateStatus("配置未清干净，还剩 " + leftover.size() + " 项，可再点一次");
+            if (!headless()) {
+                JOptionPane.showMessageDialog(this,
+                        "有一部分配置没能删掉（见 Extensions → Output 的 clearSaved 日志）：\n\n"
+                                + String.join("\n", leftover)
+                                + "\n\n可以再点一次按钮；如果始终删不掉，请把上面这段日志发给我。",
+                        "清除已保存配置", JOptionPane.WARNING_MESSAGE);
+            }
+        }
     }
 
     /** 启动时把凭据存储的异常状态告诉用户一次。 */
@@ -280,11 +323,18 @@ public final class DnslogTab extends JPanel {
                     : "检测到旧版明文凭据，已从偏好存储中删除（未勾选记住）");
         } else if (cfg.secretsUnreadable) {
             updateStatus("已保存的 token/密码解不开（换过机器或账号），请重新填写");
-            JOptionPane.showMessageDialog(this,
-                    "之前保存的 token/密码无法解密（通常是换了电脑、换了 Windows 用户，"
-                            + "或偏好存储被改动）。\n\n它们已从本地删除，请重新填写并保存。",
-                    "DNSlog Everywhere", JOptionPane.WARNING_MESSAGE);
+            if (!headless()) {
+                JOptionPane.showMessageDialog(this,
+                        "之前保存的 token/密码无法解密（通常是换了电脑、换了 Windows 用户，"
+                                + "或偏好存储被改动）。\n\n它们已从本地删除，请重新填写并保存。",
+                        "DNSlog Everywhere", JOptionPane.WARNING_MESSAGE);
+            }
         }
+    }
+
+    /** 无图形环境（自测/headless）时跳过弹窗，只更新状态栏。 */
+    private static boolean headless() {
+        return java.awt.GraphicsEnvironment.isHeadless();
     }
 
     /** 边改边生效：不用点“保存配置”，注入也立刻用最新值（保存只是把值写进 Burp 偏好）。 */
@@ -315,6 +365,7 @@ public final class DnslogTab extends JPanel {
 
     /** 把界面上的值同步进 Config（线程安全：字段都是 volatile）。 */
     private void sync() {
+        if (loadingFields) return; // 回填期间不把旧值写回 Config
         cfg.serverUrl = serverField.getText().trim();
         cfg.token = new String(tokenField.getPassword()).trim();
         cfg.subdomain = subField.getText().trim();

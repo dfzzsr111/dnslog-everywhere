@@ -63,14 +63,15 @@ ID 结构：`<10 位随机 hex><2 位头序号>`，例如 `1e7a3e96e3` + `01`。
 - **兼容性好**：DNSlog-GO 的多种返回结构都能解析（字段名大小写、`data` 数组或 `data.list`、数字时间戳等），不会因为少一个字段就整轮失败
 - **可选 Basic Auth**：DNSlog 前面套了 Nginx `auth_basic` 也能用
 - **配置即时生效 + 持久化**：改完立即写入，重启 Burp 仍在；token / 密码**加密存储**，也可选择完全不落盘
-- **一键清除**：「清除已保存配置」把本插件写过的偏好键（含凭据）全部删掉
+- **一键清除**：「清除已保存配置」把本插件写过的偏好键（含凭据）全部删掉；一次点完会做多轮清扫，
+  清完会提示删了多少项，没清干净会列出残留键名
 
 ## 安装
 
 1. 下载 [`dist/dnslog-everywhere.jar`](dist/dnslog-everywhere.jar)（或自己[构建](#从源码构建)）
 2. Burp → **Extensions → Installed → Add**
 3. Extension type 选 **Java**，选择 jar → **Next**
-4. 顶部出现 **DNSlog** 标签页即成功；`Extensions → Output` 里会打印 `DNSlog Everywhere v1.5 loaded. file=...`
+4. 顶部出现 **DNSlog** 标签页即成功；`Extensions → Output` 里会打印 `DNSlog Everywhere v1.5.2 loaded. file=...`
 
 > 无需重启 Burp。卸载：在 Installed 列表里取消勾选即可。
 
@@ -120,6 +121,14 @@ Burp 扩展的「偏好存储」在 Windows 上就是注册表 `HKCU\Software\Ja
 
 **如何彻底清掉已保存的配置**：点标签页上的「清除已保存配置」→ 确认。它按 `dnslog.` 前缀删除
 所有字符串 / 布尔 / 整型键，并把界面恢复默认值；表格里的命中记录是内存数据，不受影响。
+
+> 1.5.1 起一次点击就会**反复清扫**直到没有残留（不是只清一条）；1.5.2 起回填界面时挂起 live-sync，
+> 子域后缀 / 账号 / 注入头这些字段也能被正确清回默认值。清干净会提示「删除 N 项」，
+> 万一还有残留，会弹窗列出具体键名，并把 `clearSaved: before=… leftover=…` 打到
+> `Extensions → Output`，把那段日志发出来即可定位。
+>
+> 「清空记录」只清内存表格，点完状态栏会显示 `已清空 N 条记录`，`Extensions → Output` 里也有
+> `clearHits: removed=N pending=0`。如果点了没反应，把这两处的内容发出来。
 
 也可以手动清（Burp 关闭时）：
 

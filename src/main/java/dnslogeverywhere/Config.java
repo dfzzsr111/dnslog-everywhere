@@ -30,6 +30,14 @@ public final class Config {
     /** 本插件所有偏好键共用的前缀，clearSaved() 靠它做兜底清理。 */
     private static final String KEY_PREFIX = "dnslog.";
 
+    /** 清扫的安全上限：正常存储一轮就清完；异常实现最多扫这么多轮，避免死循环。 */
+    private static final int CLEAR_PASSES = 64;
+
+    /** 已知的字符串型键，clearSaved() 用来兜底。 */
+    private static final String[] KNOWN_KEYS = {
+            K_SERVER, K_TOKEN, K_SUBDOMAIN, K_HEADERS, K_USER, K_PASS, K_REMEMBER
+    };
+
     public static final String DEFAULT_HEADERS =
             "X-Forwarded-For,X-Real-IP,X-Client-IP,X-Forwarded-Host,Referer,Origin,User-Agent";
 
@@ -162,32 +170,95 @@ public final class Config {
 
     // --------------------------------------------------------------- clearing
 
+    /** 本插件当前在偏好存储里留下的键数量（用于对比清除前后的差异）。 */
+    public int savedKeyCount() {
+        return findOwnKeys().size();
+    }
+
     /**
      * 删除本插件写进 Burp 偏好存储的所有键，并把内存里的配置恢复默认值。
-     * 界面上表格里的命中记录是内存数据，不受影响。
+     *
+     * <p>删除是「多轮清扫」的：每轮按前缀扫一遍并删掉，然后重新枚举确认；
+     * 只要还有残留就再来一轮（最多 {@code CLEAR_PASSES} 轮）。这样做是因为实测发现
+     * 某些 Burp 版本的偏好存储在一轮里只会真正落盘一部分删除操作，
+     * 单轮删除会留下若干键，表现成「点一次清一条」。</p>
+     *
+     * @return 清扫结束后仍然残留的键（空列表表示已清干净）
      */
-    public void clearSaved() {
-        // 按前缀扫一遍，覆盖当前版本和以前版本留下的键（含未知键）。
-        // keys() 在不同 Burp 版本/平台上可能返回 null，这里统一兜成空集合。
+    public List<String> clearSaved() {
+        List<String> leftover = findOwnKeys();
+        for (int pass = 0; pass < CLEAR_PASSES && !leftover.isEmpty(); pass++) {
+            int before = leftover.size();
+            deleteMatchingOnce();
+            leftover = findOwnKeys();
+            if (leftover.size() >= before) {
+                // 这一轮一条都没删掉，再扫也不会有进展（例如某个键被实现层锁死）。
+                break;
+            }
+        }
+        resetToDefaults();
+        return leftover;
+    }
+
+    /** 一轮删除：按前缀删掉所有已知类型的键，外加已知键的兜底删除。 */
+    private void deleteMatchingOnce() {
         for (String key : safe(prefs.stringKeys())) {
-            if (key != null && key.startsWith(KEY_PREFIX)) prefs.deleteString(key);
+            if (key != null && key.startsWith(KEY_PREFIX)) deleteQuietly(key, false);
         }
         for (String key : safe(prefs.booleanKeys())) {
-            if (key != null && key.startsWith(KEY_PREFIX)) prefs.deleteBoolean(key);
+            if (key != null && key.startsWith(KEY_PREFIX)) deleteQuietly(key, true);
         }
         for (String key : safe(prefs.integerKeys())) {
-            if (key != null && key.startsWith(KEY_PREFIX)) prefs.deleteInteger(key);
+            if (key != null && key.startsWith(KEY_PREFIX)) deleteQuietly(key, false);
         }
         // 兜底：即使 keys() 因为平台实现拿不全，也要把已知键删干净。
-        for (String key : new String[]{K_SERVER, K_TOKEN, K_SUBDOMAIN, K_HEADERS, K_USER, K_PASS, K_REMEMBER}) {
-            prefs.deleteString(key);
+        for (String key : KNOWN_KEYS) {
+            deleteQuietly(key, false);
         }
-        prefs.deleteBoolean(K_PARAMS);
-        prefs.deleteBoolean(K_SCOPE);
-        prefs.deleteBoolean(K_STATIC);
-        prefs.deleteInteger(K_INTERVAL);
+        deleteQuietly(K_PARAMS, true);
+        deleteQuietly(K_SCOPE, true);
+        deleteQuietly(K_STATIC, true);
+        deleteQuietly(K_INTERVAL, false);
+    }
 
-        resetToDefaults();
+    /**
+     * 删单个键，吞掉异常：某个键删失败不能影响其余键，否则就又回到
+     * 「一次只清一条」的老毛病。同时把同名键的其它类型形态一并删掉。
+     */
+    private void deleteQuietly(String key, boolean asBoolean) {
+        try {
+            if (asBoolean) {
+                prefs.deleteBoolean(key);
+            } else {
+                prefs.deleteString(key);
+            }
+        } catch (RuntimeException ignored) {
+            // 继续删下一个
+        }
+        try {
+            prefs.deleteInteger(key);
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            prefs.deleteBoolean(key);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    /**
+     * 枚举当前偏好存储里所有以 {@code dnslog.} 开头的键。
+     * 任何一次读取失败都当作「读不到」，返回已拿到的部分。
+     */
+    private List<String> findOwnKeys() {
+        List<String> all = new ArrayList<>();
+        all.addAll(safe(prefs.stringKeys()));
+        all.addAll(safe(prefs.booleanKeys()));
+        all.addAll(safe(prefs.integerKeys()));
+        List<String> own = new ArrayList<>();
+        for (String key : all) {
+            if (key != null && key.startsWith(KEY_PREFIX) && !own.contains(key)) own.add(key);
+        }
+        return own;
     }
 
     /** 把可能为 null 的键集合变成可安全遍历的列表。 */
