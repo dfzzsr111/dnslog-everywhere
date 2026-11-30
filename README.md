@@ -62,14 +62,15 @@ ID 结构：`<10 位随机 hex><2 位头序号>`，例如 `1e7a3e96e3` + `01`。
 - **诊断友好**：状态栏实时显示「收到请求 / 注入 / 待回连 / 命中 / 轮询时间 / 当前跳过原因」，注入没生效时直接告诉你为什么
 - **兼容性好**：DNSlog-GO 的多种返回结构都能解析（字段名大小写、`data` 数组或 `data.list`、数字时间戳等），不会因为少一个字段就整轮失败
 - **可选 Basic Auth**：DNSlog 前面套了 Nginx `auth_basic` 也能用
-- **配置即时生效 + 持久化**：改完立即写入，重启 Burp 仍在
+- **配置即时生效 + 持久化**：改完立即写入，重启 Burp 仍在；token / 密码**加密存储**，也可选择完全不落盘
+- **一键清除**：「清除已保存配置」把本插件写过的偏好键（含凭据）全部删掉
 
 ## 安装
 
 1. 下载 [`dist/dnslog-everywhere.jar`](dist/dnslog-everywhere.jar)（或自己[构建](#从源码构建)）
 2. Burp → **Extensions → Installed → Add**
 3. Extension type 选 **Java**，选择 jar → **Next**
-4. 顶部出现 **DNSlog** 标签页即成功；`Extensions → Output` 里会打印 `DNSlog Everywhere v1.4 loaded. file=...`
+4. 顶部出现 **DNSlog** 标签页即成功；`Extensions → Output` 里会打印 `DNSlog Everywhere v1.5 loaded. file=...`
 
 > 无需重启 Burp。卸载：在 Installed 列表里取消勾选即可。
 
@@ -100,6 +101,39 @@ X-Forwarded-For, X-Real-IP, X-Client-IP, X-Forwarded-Host, Referer, Origin, User
 
 > 配置**边改边生效**，不需要点保存也能测；点「保存配置」才会持久化到 Burp 偏好里。
 
+### 凭据保存与安全
+
+Burp 扩展的「偏好存储」在 Windows 上就是注册表 `HKCU\Software\JavaSoft\Prefs\burp\extensions\...`，
+**卸载 jar 不会清掉它**，重装后会原样读回来（这也是「重装插件配置还在」的原因）。所以凭据默认不存明文：
+
+| 选项 | 行为 |
+|---|---|
+| **记住 token/密码（本机加密）** 勾选（默认） | 用 AES-256-GCM 加密后再写入偏好存储，密文以 `enc:v1:` 开头 |
+| 取消勾选 | 凭据只存在内存里，重启 Burp 后需要重填；保存时会顺手删掉此前存过的密文 |
+
+- 密钥由「当前 Windows 用户 + 计算机名 + 固定胡椒」经 PBKDF2-HMAC-SHA256（12 万次）派生，
+  每条密文各自带随机 salt / IV，并绑定字段名（token 的密文拿去顶替密码会直接解不开）。
+- 换电脑、换 Windows 用户、换操作系统后解密会失败：扩展会删除解不开的密文并在状态栏提示重填，
+  不会退化成明文。
+- 加密失败（例如 JDK 缺少某个算法）时**放弃保存**该凭据，而不是退回明文。
+- 旧版本（≤1.4）写在偏好存储里的明文 token / 密码，加载时会立刻删除并迁移为密文，界面会有提示。
+
+**如何彻底清掉已保存的配置**：点标签页上的「清除已保存配置」→ 确认。它按 `dnslog.` 前缀删除
+所有字符串 / 布尔 / 整型键，并把界面恢复默认值；表格里的命中记录是内存数据，不受影响。
+
+也可以手动清（Burp 关闭时）：
+
+```powershell
+# 查看
+reg query "HKCU\Software\JavaSoft\Prefs\burp\extensions" /s | findstr /i dnslog
+# 删除本插件那一层（不要删整个 burp 键，会影响其它扩展）
+reg delete "HKCU\Software\JavaSoft\Prefs\burp\extensions\_/D/N/Slog /Everywhere" /f
+```
+
+> **安全边界要看清**：本机加密挡的是「注册表被顺手看一眼 / 配置被截图 / 备份被上传」这类泄露。
+> 同一个 Windows 账号下运行的恶意程序仍可复现派生过程解出明文。要对抗这种情况，请取消勾选
+> 「记住 token/密码」——那时磁盘上不会有任何凭据，代价是每次启动重填。
+
 ### 服务器启用了 Basic Auth
 
 DNSlog-GO 前面套一层 `auth_basic`（Nginx）后，所有 `/api/*` 会先返回 `401 + WWW-Authenticate`。
@@ -125,7 +159,7 @@ DNSlog-GO 前面套一层 `auth_basic`（Nginx）后，所有 `/api/*` 会先返
 | 来源 IP | DNSlog 记录到的解析来源 IP |
 
 3. 右键：**复制回连域名** / **复制请求 URL** / **删除该行**
-4. 工具栏：**暂停注入**（保留轮询，已注入的仍会继续匹配）、**清空记录**（只清本地表格，不动服务器）
+4. 工具栏：**暂停注入**（保留轮询，已注入的仍会继续匹配）、**清空记录**（只清本地表格，不动服务器）、**清除已保存配置**（删掉持久化的配置与凭据，恢复默认值）
 
 **命中之后怎么用**：把那一行的 URL 拿到 Repeater，只保留被命中的那个 Header 再发一次，确认确实是它触发的；
 确认后即可把它当作 SSRF / XXE / RCE 的入口继续利用。
@@ -196,7 +230,8 @@ BURP_JAR=/path/to/burpsuite_pro.jar ./build.sh
 │   ├── MiniJson.java                   # 自带 JSON 解析器（零依赖、容错）
 │   ├── Store.java                      # ID → 命中 的内存关联表
 │   ├── Hit.java                        # 单条注入记录
-│   ├── Config.java                     # 配置 + 持久化
+│   ├── SecretCodec.java                # 凭据本机加密（AES-GCM，零依赖）
+│   ├── Config.java                     # 配置 + 持久化（凭据加密 / 清除）
 │   └── DnslogTab.java                  # Swing UI
 └── tools/
     └── loopback-test.ps1      # 回环自测服务器
@@ -221,6 +256,15 @@ BURP_JAR=/path/to/burpsuite_pro.jar ./build.sh
 
 **Q：会不会把 DNSlog 服务器自己也注入了？**
 不会。扩展会跳过 URL 以配置的服务器地址开头的请求。
+
+**Q：卸载插件重装，为什么配置（甚至 token）还在？怎么彻底清掉？**
+配置不在 jar 里，而在 Burp 的偏好存储（Windows 注册表 `HKCU\Software\JavaSoft\Prefs\burp\extensions\...`），
+卸载 jar 不会删除它。v1.5 起可以用标签页的「**清除已保存配置**」一键删除；也可以按
+[凭据保存与安全](#凭据保存与安全) 里的 `reg delete` 手动清。
+另外 v1.5 起 token/密码是加密存的，注册表里不会再有明文。
+
+**Q：换电脑 / 换 Windows 用户后，启动提示「已保存的 token/密码解不开」？**
+这是设计如此：密文绑定当前账号与计算机名。旧密文会被删除（不会退回明文），重新填一次保存即可。
 
 ## 已知限制
 

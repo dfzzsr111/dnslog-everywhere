@@ -28,7 +28,7 @@ public final class DnslogTab extends JPanel {
     private final InjectionHandler handler;
 
     private final JTextField serverField = new JTextField(28);
-    private final JTextField tokenField = new JTextField(28);
+    private final JPasswordField tokenField = new JPasswordField(28);
     private final JTextField subField = new JTextField(28);
     private final JTextField userField = new JTextField(28);
     private final JPasswordField passField = new JPasswordField(28);
@@ -36,6 +36,9 @@ public final class DnslogTab extends JPanel {
     private final JCheckBox paramsBox = new JCheckBox("注入 URL/POST 参数（噪声大，默认关）");
     private final JCheckBox scopeBox = new JCheckBox("仅 Scope 内");
     private final JCheckBox staticBox = new JCheckBox("跳过静态资源");
+    private final JCheckBox rememberBox =
+            new JCheckBox("记住 token/密码（本机加密）", true);
+    private final JCheckBox revealBox = new JCheckBox("显示凭据");
     private final JSpinner intervalSpinner = new JSpinner(new SpinnerNumberModel(8, 3, 120, 1));
     private final JLabel statusLabel = new JLabel(" ");
     private final JButton toggleBtn = new JButton("暂停注入");
@@ -69,6 +72,7 @@ public final class DnslogTab extends JPanel {
         bindLiveUpdates();
         toggleBtn.addActionListener(e -> toggleInjection());
         exec.scheduleWithFixedDelay(this::tick, 4, 3, TimeUnit.SECONDS);
+        SwingUtilities.invokeLater(this::reportSecretState);
     }
 
     // ---------------------------------------------------------------- UI
@@ -89,12 +93,18 @@ public final class DnslogTab extends JPanel {
         addRow(p, c, row++, "密码(可选)", passField, "填了账号就必须填密码");
         addRow(p, c, row++, "注入头", headersField, "英文逗号分隔");
 
+        rememberBox.setToolTipText("勾选：token/密码经本机密钥加密后写入 Burp 偏好存储；"
+                + "取消勾选：凭据只留在内存，重启 Burp 后需重新填写");
+        revealBox.setToolTipText("临时显示 token/密码明文，仅影响界面显示，不改变存储方式");
+
         JPanel opts = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
         opts.add(new JLabel("轮询间隔(秒)"));
         opts.add(intervalSpinner);
         opts.add(scopeBox);
         opts.add(staticBox);
         opts.add(paramsBox);
+        opts.add(rememberBox);
+        opts.add(revealBox);
         c.gridx = 1;
         c.gridy = row;
         c.gridwidth = 2;
@@ -104,17 +114,21 @@ public final class DnslogTab extends JPanel {
         JButton save = new JButton("保存配置");
         JButton test = new JButton("测试连接");
         JButton clear = new JButton("清空记录");
+        JButton wipe = new JButton("清除已保存配置");
         save.addActionListener(e -> saveConfig());
         test.addActionListener(e -> testConnection());
+        wipe.addActionListener(e -> clearSavedConfig());
         clear.addActionListener(e -> {
             store.clear();
             model.refresh();
             updateStatus("已清空");
         });
+        wipe.setToolTipText("删除本插件写进 Burp 偏好存储的全部配置（含 token/密码），恢复出厂设置");
         buttons.add(save);
         buttons.add(test);
         buttons.add(toggleBtn);
         buttons.add(clear);
+        buttons.add(wipe);
 
         c.gridx = 0;
         c.gridy = ++row;
@@ -212,14 +226,65 @@ public final class DnslogTab extends JPanel {
         scopeBox.setSelected(cfg.scopeOnly);
         staticBox.setSelected(cfg.skipStatic);
         paramsBox.setSelected(cfg.injectParams);
+        rememberBox.setSelected(cfg.rememberSecrets);
+        revealBox.setSelected(false);
+        applyReveal();
         toggleBtn.setText(cfg.enabled ? "暂停注入" : "开始注入");
         updateStatus("就绪  v" + DnslogEverywhereExtension.VERSION);
+    }
+
+    /** 切换 token/密码输入框的可见性（只影响显示，不影响存储）。 */
+    private void applyReveal() {
+        char echo = revealBox.isSelected() ? (char) 0 : '\u2022';
+        tokenField.setEchoChar(echo);
+        passField.setEchoChar(echo);
     }
 
     private void saveConfig() {
         sync();
         cfg.save();
-        updateStatus("配置已保存并生效");
+        if (!cfg.secretSaveError.isEmpty()) {
+            updateStatus("配置已保存，但凭据加密失败：" + cfg.secretSaveError);
+            JOptionPane.showMessageDialog(this,
+                    "配置已保存，但 token/密码没能加密：\n" + cfg.secretSaveError
+                            + "\n\n为避免留下明文，已放弃保存这两项，下次启动需要重新填写。",
+                    "DNSlog Everywhere", JOptionPane.WARNING_MESSAGE);
+        } else if (!cfg.rememberSecrets) {
+            updateStatus("配置已保存（按你的选择，token/密码没有落盘）");
+        } else {
+            updateStatus("配置已保存并生效（token/密码已加密存储）");
+        }
+    }
+
+    /** 清除本插件写进 Burp 偏好存储的全部配置：删键 + 界面恢复默认。 */
+    private void clearSavedConfig() {
+        int answer = JOptionPane.showConfirmDialog(this,
+                "将删除本插件保存在 Burp 偏好存储里的全部配置：\n\n"
+                        + "  · 服务器地址、子域后缀、注入头\n"
+                        + "  · Token、Basic Auth 账号 / 密码\n"
+                        + "  · 轮询间隔与各个开关\n\n"
+                        + "删除后需要重新填写；当前表格里的命中记录不受影响。\n是否继续？",
+                "清除已保存配置", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (answer != JOptionPane.OK_OPTION) return;
+
+        cfg.clearSaved();
+        loadFields();
+        updateStatus("已清除保存的配置，可从空白状态重新填写");
+    }
+
+    /** 启动时把凭据存储的异常状态告诉用户一次。 */
+    private void reportSecretState() {
+        if (cfg.legacyPlaintextMigrated) {
+            updateStatus(cfg.rememberSecrets
+                    ? "检测到旧版明文凭据，已改为加密存储"
+                    : "检测到旧版明文凭据，已从偏好存储中删除（未勾选记住）");
+        } else if (cfg.secretsUnreadable) {
+            updateStatus("已保存的 token/密码解不开（换过机器或账号），请重新填写");
+            JOptionPane.showMessageDialog(this,
+                    "之前保存的 token/密码无法解密（通常是换了电脑、换了 Windows 用户，"
+                            + "或偏好存储被改动）。\n\n它们已从本地删除，请重新填写并保存。",
+                    "DNSlog Everywhere", JOptionPane.WARNING_MESSAGE);
+        }
     }
 
     /** 边改边生效：不用点“保存配置”，注入也立刻用最新值（保存只是把值写进 Burp 偏好）。 */
@@ -239,12 +304,19 @@ public final class DnslogTab extends JPanel {
         scopeBox.addItemListener(e -> sync());
         staticBox.addItemListener(e -> sync());
         paramsBox.addItemListener(e -> sync());
+        rememberBox.addItemListener(e -> {
+            sync();
+            updateStatus(rememberBox.isSelected()
+                    ? "下次保存会把 token/密码加密存到本机"
+                    : "下次保存会删除已存的 token/密码，只在本次会话内有效");
+        });
+        revealBox.addItemListener(e -> applyReveal());
     }
 
     /** 把界面上的值同步进 Config（线程安全：字段都是 volatile）。 */
     private void sync() {
         cfg.serverUrl = serverField.getText().trim();
-        cfg.token = tokenField.getText().trim();
+        cfg.token = new String(tokenField.getPassword()).trim();
         cfg.subdomain = subField.getText().trim();
         cfg.username = userField.getText().trim();
         cfg.password = new String(passField.getPassword());
@@ -254,6 +326,7 @@ public final class DnslogTab extends JPanel {
         cfg.scopeOnly = scopeBox.isSelected();
         cfg.skipStatic = staticBox.isSelected();
         cfg.injectParams = paramsBox.isSelected();
+        cfg.rememberSecrets = rememberBox.isSelected();
     }
 
     private void toggleInjection() {

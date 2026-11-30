@@ -2,6 +2,25 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.5] - 2025-11
+
+### Added
+- 「清除已保存配置」按钮：一键删除本插件在 Burp 偏好存储里的全部键（含 token / 密码），并恢复默认值
+- 「记住 token/密码（本机加密）」开关：默认加密存储；关掉后凭据只留在内存，退出即失
+- 「显示凭据」开关：临时查看 token / 密码明文（仅影响界面显示）
+
+### Changed
+- **token 与 Basic Auth 密码不再明文落盘**：改用 AES-GCM 加密后再写入偏好存储，密文带
+  `enc:v1:` 前缀，密钥由当前 Windows 用户 + 计算机名派生（PBKDF2-HMAC-SHA256）
+- Token 输入框改为密码框，默认遮蔽显示
+- 加密失败时**放弃保存**该凭据（宁可不存，也不退回明文）
+- 加载日志不再输出 token 内容，只标记 `token=(set)` 与 `secrets=encrypted-at-rest|memory-only`
+
+### Fixed
+- 旧版本明文写入的 `dnslog.token` / `dnslog.password` 在加载时自动删除并迁移为密文，
+  升级后不会再以明文留在注册表里
+- `clearSaved()` 对 `Preferences.keys()` 返回 null 的实现在做空指针防护
+
 ## [1.4] - 2025-11
 
 ### Added
