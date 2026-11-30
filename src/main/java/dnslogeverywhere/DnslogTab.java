@@ -54,6 +54,8 @@ public final class DnslogTab extends JPanel {
 
     private volatile long lastPollAt;
     private volatile String lastError = "";
+    /** 上一次已经打进 Output 的轮询错误，避免每次轮询都刷同一条日志。 */
+    private volatile String lastLoggedError = "";
     private volatile boolean polling;
 
     public DnslogTab(MontoyaApi api, Config cfg, Store store, DnslogClient client, InjectionHandler handler) {
@@ -88,7 +90,8 @@ public final class DnslogTab extends JPanel {
         int row = 0;
         addRow(p, c, row++, "服务器地址", serverField, "http:// 或 https:// 均可，末尾不要带 /");
         addRow(p, c, row++, "Token", tokenField, "DNSlog-GO 后台生成的 token");
-        addRow(p, c, row++, "子域后缀", subField, "例如 abc.example.com，标识会拼在它前面");
+        addRow(p, c, row++, "子域后缀（可留空）", subField,
+                "无需手填：点「测试连接」会用 token 自动取回并回填（例如 dnslog.example.com）；也可手填覆盖");
         addRow(p, c, row++, "账号(可选)", userField, "服务器加了 Basic Auth 才填");
         addRow(p, c, row++, "密码(可选)", passField, "填了账号就必须填密码");
         addRow(p, c, row++, "注入头", headersField, "英文逗号分隔");
@@ -397,23 +400,45 @@ public final class DnslogTab extends JPanel {
             try {
                 String sub = client.verifyToken();
                 SwingUtilities.invokeLater(() -> {
-                    if (subField.getText().isBlank()) {
+                    String old = subField.getText().trim();
+                    if (old.isEmpty()) {
                         subField.setText(sub);
                         cfg.subdomain = sub;
                         cfg.save();
                     }
-                    updateStatus("连接成功，绑定子域：" + sub);
+                    updateStatus("连接成功，回连域名形如 <标识>." + cfg.subdomain);
+                    if (!old.isEmpty() && !old.equalsIgnoreCase(sub)) {
+                        JOptionPane.showMessageDialog(DnslogTab.this,
+                                "连接成功，但服务器返回的子域是：\n\n    " + sub
+                                        + "\n\n你手填的是：\n\n    " + old
+                                        + "\n\n如果手填的没错，保持原样即可；否则点「清除已保存配置」后重测，让插件自动填。",
+                                "DNSlog Everywhere", JOptionPane.INFORMATION_MESSAGE);
+                    }
                 });
             } catch (Exception ex) {
+                DnslogFault f = asFault(ex, "DnslogTab.testConnection() → DnslogClient.verifyToken()");
                 SwingUtilities.invokeLater(() -> {
-                    updateStatus("连接失败：" + ex.getMessage());
-                    JOptionPane.showMessageDialog(DnslogTab.this,
-                            "连接失败：\n" + ex.getMessage(), "DNSlog Everywhere", JOptionPane.ERROR_MESSAGE);
+                    updateStatus("连接失败：" + f.kind);
+                    if (api != null) api.logging().logToOutput("testConnection failed: " + f.logLine());
+                    if (!headless()) {
+                        JOptionPane.showMessageDialog(DnslogTab.this, f.render(),
+                                "DNSlog Everywhere", JOptionPane.ERROR_MESSAGE);
+                    }
                 });
             }
         }, "dnslog-test");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** 把任意异常统一成带归因的 {@link DnslogFault}。 */
+    private static DnslogFault asFault(Throwable ex, String where) {
+        if (ex instanceof DnslogFault) return (DnslogFault) ex;
+        Throwable root = ex;
+        while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+        if (root instanceof DnslogFault) return (DnslogFault) root;
+        return DnslogFault.of("未预期的错误（" + root.getClass().getSimpleName() + "）", where,
+                DnslogFault.describe(ex), "把这段弹窗内容原样发出来即可定位。");
     }
 
     // ------------------------------------------------------------- polling
@@ -438,7 +463,13 @@ public final class DnslogTab extends JPanel {
             if (any) SwingUtilities.invokeLater(model::refresh);
             SwingUtilities.invokeLater(() -> updateStatus("轮询正常"));
         } catch (Exception ex) {
-            lastError = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+            DnslogFault f = asFault(ex, "DnslogTab.tick() → DnslogClient.fetchData()");
+            lastError = f.kind;
+            boolean firstTime = !f.logLine().equals(lastLoggedError);
+            if (firstTime) {
+                lastLoggedError = f.logLine();
+                if (api != null) api.logging().logToOutput("polling failed: " + f.logLine());
+            }
             SwingUtilities.invokeLater(() -> updateStatus("轮询失败：" + lastError));
         } finally {
             polling = false;

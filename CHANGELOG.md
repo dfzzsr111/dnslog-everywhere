@@ -2,6 +2,26 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.6] - 2025-11
+
+### Added
+- 子域后缀输入框加了「（可留空）」标注和说明：**不用手填**，点「测试连接」会用 token 从服务器取回并自动回填
+- 报错改为**归因 + 报错源码**四段式：状态栏只显示一句归因，弹窗和 `Extensions → Output` 里给出
+  `归因 / 报错源码 / 请求 / 原始报错 / 处理建议`，每个问题都能直接对到代码位置
+- 新增 `DnslogFault`：把 `ConnectException`、`UnknownHostException`、`SocketTimeoutException`、
+  `SSLException`、HTTP 状态码、HTML 返回、空响应、JSON 解析失败等分别翻译成可读原因与建议
+  （例如域名解析到 `127.0.0.1` 时提示泛解析域不能当 API 地址）
+- `DnslogClient` 自动跟随 `301/302/303/307/308`（最多 5 跳），`POST /api/verifyToken` 不再因为
+  服务端把 http 跳 https 而把 HTML 当 JSON 解析
+
+### Changed
+- 服务器地址允许省略协议：`log.example.com` 会自动按 `http://` 补全
+- 轮询失败日志去重：同一个错误只在首次出现和恢复后再次出现时打印，不会每 8 秒刷屏
+
+### Fixed
+- 非法服务器地址（含空格等）不再被二次包装成「网络请求失败（DnslogFault）」，而是准确报
+  「服务器地址格式不对，无法解析成本机可用的 URL」
+
 ## [1.5.2] - 2025-11
 
 ### Fixed

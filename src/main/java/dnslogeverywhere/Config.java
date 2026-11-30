@@ -334,9 +334,11 @@ public final class Config {
         return out;
     }
 
+    /** 拼接 API 用的根地址：去尾部斜杠；没写协议时补 http://（写错协议导致的报错比缺协议好懂）。 */
     public String baseUrl() {
         String s = serverUrl == null ? "" : serverUrl.trim();
         while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        if (!s.isEmpty() && s.indexOf("://") < 0) s = "http://" + s;
         return s;
     }
 

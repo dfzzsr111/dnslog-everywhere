@@ -59,7 +59,7 @@ ID 结构：`<10 位随机 hex><2 位头序号>`，例如 `1e7a3e96e3` + `01`。
 - **7 个默认注入头**：`X-Forwarded-For`、`X-Real-IP`、`X-Client-IP`、`X-Forwarded-Host`、`Referer`、`Origin`、`User-Agent`，可自定义
 - **可选参数注入**：把 URL / POST / JSON 等参数值也换成回连域名（默认关，噪声大）
 - **独立 Tab**：工具栏 + 命中表格 + 状态栏，支持排序、右键复制域名 / 复制 URL / 删除行
-- **诊断友好**：状态栏实时显示「收到请求 / 注入 / 待回连 / 命中 / 轮询时间 / 当前跳过原因」，注入没生效时直接告诉你为什么
+- **诊断友好**：状态栏实时显示「收到请求 / 注入 / 待回连 / 命中 / 轮询时间 / 当前跳过原因」，注入没生效时直接告诉你为什么；连接失败按**归因 + 报错源码**输出，附处理建议
 - **兼容性好**：DNSlog-GO 的多种返回结构都能解析（字段名大小写、`data` 数组或 `data.list`、数字时间戳等），不会因为少一个字段就整轮失败
 - **可选 Basic Auth**：DNSlog 前面套了 Nginx `auth_basic` 也能用
 - **配置即时生效 + 持久化**：改完立即写入，重启 Burp 仍在；token / 密码**加密存储**，也可选择完全不落盘
@@ -71,7 +71,7 @@ ID 结构：`<10 位随机 hex><2 位头序号>`，例如 `1e7a3e96e3` + `01`。
 1. 下载 [`dist/dnslog-everywhere.jar`](dist/dnslog-everywhere.jar)（或自己[构建](#从源码构建)）
 2. Burp → **Extensions → Installed → Add**
 3. Extension type 选 **Java**，选择 jar → **Next**
-4. 顶部出现 **DNSlog** 标签页即成功；`Extensions → Output` 里会打印 `DNSlog Everywhere v1.5.2 loaded. file=...`
+4. 顶部出现 **DNSlog** 标签页即成功；`Extensions → Output` 里会打印 `DNSlog Everywhere v1.6 loaded. file=...`
 
 > 无需重启 Burp。卸载：在 Installed 列表里取消勾选即可。
 
@@ -81,9 +81,9 @@ ID 结构：`<10 位随机 hex><2 位头序号>`，例如 `1e7a3e96e3` + `01`。
 
 | 字段 | 说明 | 示例 |
 |---|---|---|
-| 服务器地址 | DNSlog-GO 根地址，末尾不要带 `/` | `https://dnslog.example.com` |
+| 服务器地址 | DNSlog-GO 根地址，末尾不要带 `/`；**协议可省略**（自动补 `http://`），服务端 301 跳 https 时会自动跟随 | `https://dnslog.example.com` |
 | Token | DNSlog-GO 中的 token | `abc123...` |
-| 子域后缀 | 该 token 绑定的子域，点「测试连接」可自动回填 | `dnslog.example.com` |
+| 子域后缀 **（可留空）** | **无需手填**：点「测试连接」会用 token 从服务器取回并自动回填；也可以手填覆盖 | `dnslog.example.com` |
 | 账号 / 密码 | **可选**，仅当服务器前置 Basic Auth 时填 | `user` / `******` |
 | 注入头 | 逗号分隔，默认 7 个 | 见下 |
 
@@ -153,6 +153,42 @@ DNSlog-GO 前面套一层 `auth_basic`（Nginx）后，所有 `/api/*` 会先返
 3. 也可以把凭据写进地址（`https://user:pass@host`），保存时会自动拆分到两个输入框，URL 里不留明文
 
 注意：这只影响**扩展访问 DNSlog 服务端**这一条路，注入到目标请求里的 Header 不会带你的 Basic Auth。
+
+### 报错怎么读
+
+1.6 起所有连接类错误都按**归因 + 报错源码**输出。状态栏只放一句归因，完整内容在弹窗和
+`Extensions → Output` 里，长这样：
+
+```
+连接失败：TCP 连接被拒绝（端口没开，或地址其实指向本机）
+
+· 归因：TCP 连接被拒绝（端口没开，或地址其实指向本机）
+· 报错源码：DnslogClient.send()
+· 请求：POST http://dnslog.example.com/api/verifyToken
+· 原始报错：java.net.ConnectException: Connection refused
+· 处理建议：最常见的原因是「服务器地址」填成了只用来回连的泛解析域名（它只解析到 127.0.0.1，
+  不提供 HTTP 服务）——请换成 DNSlog-GO 控制面板所在的地址，例如 https://log.example.com；
+  其次确认端口是否正确、服务是否已启动。
+```
+
+| 归因（状态栏显示的那一句） | 多半是什么问题 | 处理 |
+|---|---|---|
+| 域名解析失败（DNS 查不到这个主机） | 域名拼错 / 没解析 / 本机 DNS 不可用 | `nslookup` 核对；内网就确认 VPN |
+| TCP 连接被拒绝（端口没开，或地址其实指向本机） | 端口没开；或填的是**泛解析域**（只用于生成回连域名，A 记录指向 127.0.0.1） | 换成控制面板的真实地址，如 `https://log.example.com` |
+| 连接超时（对方在规定时间内没有响应） | 网络不通、被防火墙丢包、服务没响应 | 排查网络；需要代理时给 Burp 的 Java 进程配代理 |
+| TLS 握手失败（证书不被信任或协议不匹配） | 自签/过期证书，或 http 打到了 https 端口 | 换受信证书；地址直接写 `https://` |
+| 服务端返回 401 未授权（token 无效，或需要 Basic Auth 账号密码） | token 错/过期；或服务端前置了 Nginx `auth_basic` | 重取 token；启用 Basic Auth 时填账号密码 |
+| 服务端返回 403 禁止访问 | 权限不足，或被 WAF/反代按 UA、IP 拦 | 看服务端访问日志与反代规则 |
+| 服务端返回 404 找不到接口 | 「服务器地址」指错了（写成了首页或带了多余路径） | 只填 DNSlog-GO 根地址，插件自己拼 `/api/…` |
+| 服务端返回 405 方法不允许 | 反代只允许 GET/POST 其中一种 | 检查 nginx 配置 |
+| 服务端返回 429 请求过多（被限流） | 轮询间隔太短，或别处也在轮询 | 把「轮询间隔(秒)」调大 |
+| 服务端返回 5xx（服务端内部错误） | DNSlog-GO 或其后端出错 | 看服务端日志，稍后重试 |
+| 返回的是 HTML 页面而不是 JSON（多半被跳到了登录页/跳转页） | 地址指到了网页；或跳转没跟到 API | 1.6 起会自动跟随 301/302/303/307/308，仍报此错就说明地址填错 |
+| 返回内容为空（没有响应体） | 中间设备拦截，或服务端返回空页面 | 用 curl 复现，对比返回 |
+| 服务器地址格式不对 | 地址含空格等非法字符 | 写成 `http://host` 或 `https://host[:port]`，协议可省略 |
+
+`报错源码` 会写明是哪个类哪个方法发出的请求（如 `DnslogClient.verifyToken()`、
+`DnslogTab.tick() → DnslogClient.fetchData()`），提 issue 时把它一起贴上就能直接定位。
 
 ## 使用
 

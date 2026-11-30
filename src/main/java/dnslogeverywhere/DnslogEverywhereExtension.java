@@ -9,7 +9,7 @@ import burp.api.montoya.MontoyaApi;
 public final class DnslogEverywhereExtension implements BurpExtension {
 
     /** 每次改代码都动它，用来确认 Burp 里跑的是不是最新 jar。 */
-    public static final String VERSION = "1.5.2";
+    public static final String VERSION = "1.6";
 
     @Override
     public void initialize(MontoyaApi api) {
